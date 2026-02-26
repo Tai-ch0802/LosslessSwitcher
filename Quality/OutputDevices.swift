@@ -38,6 +38,9 @@ class OutputDevices: ObservableObject {
     
     var timerActive = false
     var timerCalls = 0
+
+    /// Whether the sample rate of the current track has been successfully detected and set
+    private var sampleRateConfirmed = false
     
     init() {
         self.outputDevices = self.coreAudio.allOutputDevices
@@ -75,12 +78,26 @@ class OutputDevices: ObservableObject {
     }
     
     func renewTimer() {
-        if timerCancellable != nil { return }
+        // Reset: cancel the old timer and start fresh
+        timerCancellable?.cancel()
+        timerCancellable = nil
+        timerCalls = 0
+
         timerCancellable = Timer
             .publish(every: 2, on: .main, in: .default)
             .autoconnect()
             .sink { [weak self] _ in
                 guard let self = self else { return }
+
+                // Sample rate confirmed -> stop polling
+                if self.sampleRateConfirmed {
+                    self.timerCancellable?.cancel()
+                    self.timerCancellable = nil
+                    self.timerCalls = 0
+                    print("[renewTimer] sample rate confirmed, stopping timer")
+                    return
+                }
+
                 self.timerCalls += 1
                 if self.timerCalls >= 5 {
                     self.timerCalls = 0
@@ -203,6 +220,10 @@ class OutputDevices: ObservableObject {
                 if let currentTrack = currentTrack {
                     self.trackAndSample[currentTrack] = suitableFormat.mSampleRate
                 }
+
+                // Sample rate detection succeeded, mark as confirmed and stop further polling
+                self.sampleRateConfirmed = true
+                print("[switchLatestSampleRate] confirmed: \(suitableFormat.mSampleRate) Hz")
             }
 
 //            if let nearest = nearest {
@@ -287,8 +308,17 @@ class OutputDevices: ObservableObject {
         self.previousTrack = self.currentTrack
         self.currentTrack = MediaTrack(trackInfo: newTrack)
         if self.previousTrack != self.currentTrack {
+            // Track changed -> reset confirmation state and restart detection
+            self.sampleRateConfirmed = false
             self.renewTimer()
         }
+
+        // If same track and sample rate already confirmed -> skip
+        guard !sampleRateConfirmed else {
+            print("[trackDidChange] same track & confirmed, skipping")
+            return
+        }
+
         processQueue.async { [unowned self] in
             self.switchLatestSampleRate()
         }
